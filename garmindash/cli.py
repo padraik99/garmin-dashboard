@@ -5,7 +5,7 @@ import argparse
 import sqlite3
 import sys
 
-from garmindash import corrections, db, export, fit, fitnotes
+from garmindash import corrections, db, export, fit, fitnotes, report
 
 STATUS_MARK = {"used": "USED", "known": "known", "unrecognised": "FLAG",
                "skipped": "skip", "error": "ERROR"}
@@ -132,6 +132,17 @@ def cmd_correct_workout(args) -> int:
     return 0
 
 
+def cmd_report(args) -> int:
+    conn = db.connect(args.db)
+    out = report.build(conn, args.out)
+    n = conn.execute("SELECT COUNT(DISTINCT date) FROM workouts").fetchone()[0]
+    print(f"wrote {out} ({n} workouts)")
+    if not args.no_open:
+        import webbrowser
+        webbrowser.open(out.resolve().as_uri())
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m garmindash",
                                 description="Import Garmin and FitNotes data into SQLite.")
@@ -166,6 +177,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("changes", nargs="*", metavar="field=value")
     sp.add_argument("--note", help="why (stored with the correction)")
     sp.set_defaults(func=cmd_correct_workout)
+
+    sp = with_db(sub.add_parser("report", help="build dashboard.html and open it"))
+    sp.add_argument("--out", default="dashboard.html", help="output file (default: dashboard.html)")
+    sp.add_argument("--no-open", action="store_true", help="don't open it in the browser")
+    sp.set_defaults(func=cmd_report)
 
     sp = sub.add_parser("inspect", help="list an export's files and flag unknown ones")
     sp.add_argument("zip")
