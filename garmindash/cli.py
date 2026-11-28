@@ -5,7 +5,7 @@ import argparse
 import sqlite3
 import sys
 
-from garmindash import corrections, db, export, fit, fitnotes, report
+from garmindash import corrections, db, export, fit, fitnotes, report, update
 
 STATUS_MARK = {"used": "USED", "known": "known", "unrecognised": "FLAG",
                "skipped": "skip", "error": "ERROR"}
@@ -143,6 +143,32 @@ def cmd_report(args) -> int:
     return 0
 
 
+def cmd_update(args) -> int:
+    conn = db.connect(args.db)
+    try:
+        res = update.run(conn, args.data, args.out)
+    except (fitnotes.FitNotesError, sqlite3.DatabaseError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for w in res.warnings:
+        print(f"warning: {w}")
+    if res.backup is None:
+        print(f"FitNotes: no .fitnotes backup found in {args.data} (or sources.txt folders)")
+    else:
+        w = res.workouts
+        print(f"FitNotes: {res.backup.name}: {w.added} added, {w.updated} updated, "
+              f"{w.unchanged} unchanged")
+    if res.fit is not None:
+        print("watch files: ", end="")
+        _print_fit_result(res.fit)
+    n = conn.execute("SELECT COUNT(DISTINCT date) FROM workouts").fetchone()[0]
+    print(f"dashboard: wrote {res.report} ({n} workouts)")
+    if not args.no_open:
+        import webbrowser
+        webbrowser.open(res.report.resolve().as_uri())
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m garmindash",
                                 description="Import Garmin and FitNotes data into SQLite.")
@@ -182,6 +208,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", default="dashboard.html", help="output file (default: dashboard.html)")
     sp.add_argument("--no-open", action="store_true", help="don't open it in the browser")
     sp.set_defaults(func=cmd_report)
+
+    sp = with_db(sub.add_parser(
+        "update", help="import the newest FitNotes backup and watch files, then rebuild the dashboard"))
+    sp.add_argument("--data", default="data", help="folder to look in (default: data)")
+    sp.add_argument("--out", default="dashboard.html", help="dashboard file (default: dashboard.html)")
+    sp.add_argument("--no-open", action="store_true", help="don't open it in the browser")
+    sp.set_defaults(func=cmd_update)
 
     sp = sub.add_parser("inspect", help="list an export's files and flag unknown ones")
     sp.add_argument("zip")
