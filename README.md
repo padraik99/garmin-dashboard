@@ -2,14 +2,16 @@
 
 Personal dashboard for a Garmin Venu 2: sleep, resting HR, stress, Body
 Battery, steps, activities, sessions from a custom Breathe Connect IQ app, and
-gym workouts from FitNotes. This repo is currently the **import layer only**:
-it loads everything into one SQLite file (`garmin.db`). Charts come later.
+gym workouts from FitNotes. The import commands load everything into one
+SQLite file (`garmin.db`), and `report` turns that into a dashboard page. The
+dashboard currently covers FitNotes workouts; Garmin sections come once the
+account export has been imported.
 
 No Garmin Connect API is used. Data comes from:
 
 1. one Garmin Connect account export ("Export your data") for the full history,
 2. activity FIT files copied off the watch over USB for ongoing top-ups,
-3. FitNotes CSV exports for gym sessions.
+3. FitNotes backups (or CSV exports) for gym sessions.
 
 ## Setup
 
@@ -166,6 +168,38 @@ one. Corrections are stored in `workout_corrections` and re-applied on every
 later backup import, so a newer backup never undoes them. To change one, run
 the command again with the new value. Only sets imported from a `.fitnotes`
 backup can be corrected, because CSV rows have no stable id.
+
+### `report`
+
+```bash
+python -m garmindash report
+```
+
+Writes `dashboard.html` next to `garmin.db` and opens it in your browser.
+Re-run it after any import to refresh the page. `--out FILE` writes somewhere
+else and `--no-open` skips the browser. The page is one self-contained file:
+the charts are drawn by code inside it, nothing loads from the internet, and
+`dashboard*.html` is git-ignored because it contains your data.
+
+What it shows, with a time-range switch (all time, 2 years, 1 year,
+6 months) that applies to everything:
+
+- **Summary tiles:** workouts and sets in the range, workouts in the last 12
+  weeks against the 12 weeks before, and the date of the last workout.
+- **Workouts per week:** days trained per week, averaged over 4 weeks.
+- **Weekly volume:** weight × reps in lb per week, averaged over 4 weeks.
+  Bodyweight and cardio sets have no weight, so they add nothing here.
+- **Main lifts:** the 6 weighted exercises you've done on the most days. Each
+  point is that session's best estimated 1-rep max (Epley formula,
+  weight × (1 + reps/30), from sets of 12 reps or fewer). Lines break across
+  gaps of more than 60 days.
+- **Training mix:** sets per month for your 5–6 biggest categories, on a
+  shared scale.
+- **Exercise notes:** your FitNotes comments, newest first.
+
+Every chart has a "Show data table" link with the numbers behind it, and
+hovering a chart shows the values at that point. Light and dark mode follow
+your system setting.
 
 ## Tables
 

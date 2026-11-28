@@ -3,6 +3,7 @@
 *.db-journal
 *.sqlite
 data/
+dashboard*.html
 *.zip
 *.fit
 *.FIT
