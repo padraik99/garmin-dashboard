@@ -208,13 +208,17 @@ the sheet. How it reads the sheets:
 - **Columns** are found by their header, since they move between months. The
   early single "In Zone" figure goes in `in_zone_min`; the later five zone
   columns go in `zone1_min`…`zone5_min`.
-- **A day counts as a workout** if it has minutes, heart rate, calories or an
-  activity. Days with only a remark (e.g. "sick") are not imported.
+- **Every day with anything written in it is kept**, but only days with
+  minutes, heart rate or calories count as workouts. Days with only a remark
+  ("sick", "sprained ankle", a body-fat reading) are stored as notes and
+  listed in the dashboard's data table.
 - **Activity codes** become tags for the dashboard: R → run, KB → kickboxing,
-  JJ → jiu-jitsu, LW → weights, T → tennis, IT → intervals, MB → medicine
-  ball, plus elliptical, bag work, skipping and physio by name. "wup"
-  (warm-up) is ignored. Anything else, such as TB, is tagged `other`. The
-  activity text is always kept exactly as typed.
+  JJ/BJJ → jiu-jitsu, LW → weights, T → tennis, IT → intervals, MB →
+  medicine ball, plus grappling, elliptical, bag work, shadowboxing,
+  skipping, rowing, cycling, hiking and physio by name. Warm-ups ("wup"),
+  stray set or score fragments ("x 2 (37s)", "4-6") and "unknown" are
+  ignored. Anything else, such as TB, is tagged `other`. The activity text is
+  always kept exactly as typed.
 
 Re-importing is safe: one row per date, and changed rows are updated.
 
@@ -280,8 +284,9 @@ What it shows, with a time-range switch (all time, 2 years, 1 year,
 - **Training mix:** sets per month for your 5–6 biggest categories, on a
   shared scale.
 - **Exercise notes:** your FitNotes comments, newest first.
-- **Polar log** (once imported): minutes per month by activity for the
-  2006–2008 logs, and every session in the data table. It covers its own
+- **Polar log** (once imported): total minutes per month for the 2006–2008
+  logs, then minutes per month by activity for the days that name one (most
+  of 2008 doesn't), and every day, notes included, in the data table. It covers its own
   years, so the range switch doesn't apply to it.
 
 Every chart has a "Show data table" link with the numbers behind it, and

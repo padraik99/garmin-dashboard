@@ -530,29 +530,46 @@ function renderNotes(start) {
 
 // Polar log (2006-2008): its own time span, so the range buttons don't apply.
 function renderPolar() {
-  const P = DATA.polar, card = document.getElementById("polarCard");
+  const ALL = DATA.polar, card = document.getElementById("polarCard");
+  // Rows with only text ("sick", a body-fat reading) are notes, not workouts.
+  const P = ALL.filter(p => p.min || p.avg || p.kcal);
   if (!P.length) { card.hidden = true; return; }
   card.hidden = false;
   const mins = P.reduce((a, p) => a + (p.min || 0), 0);
   document.getElementById("polarSub").textContent =
-    `${fmtNum(P.length)} sessions, ${fmtNum(mins / 60)} hours, ${fmtDate(ms(P[0].d))} to ${fmtDate(ms(P[P.length - 1].d))}. ` +
-    "Minutes per month by the first activity listed that day. The range buttons don't apply here.";
+    `${fmtNum(P.length)} workouts, ${fmtNum(mins / 60)} hours, ${fmtDate(ms(P[0].d))} to ${fmtDate(ms(P[P.length - 1].d))}. ` +
+    "Total minutes per month, then minutes by the first activity listed that day, for the days with one. " +
+    "The range buttons don't apply here.";
   const box = document.getElementById("polarMix"); box.replaceChildren();
   const months = []; const d = new Date(ms(P[0].d.slice(0, 7) + "-01"));
   const last = P[P.length - 1].d.slice(0, 7);
   while (iso(d.getTime()).slice(0, 7) <= last) { months.push(d.getTime()); d.setUTCMonth(d.getUTCMonth() + 1); }
-  const byTag = new Map();
+  const monthKey = t => iso(t).slice(0, 7);
+  const totalBy = new Map(), byTag = new Map();
+  let unlabelled = 0;
   for (const p of P) {
-    const tag = p.tags ? p.tags.split(",")[0] : "other";
-    const m = byTag.get(tag) || new Map(); byTag.set(tag, m);
-    m.set(p.d.slice(0, 7), (m.get(p.d.slice(0, 7)) || 0) + (p.min || 0));
+    const m = p.d.slice(0, 7), v = p.min || 0;
+    totalBy.set(m, (totalBy.get(m) || 0) + v);
+    if (!p.tags) { unlabelled += v; continue; }
+    const tag = p.tags.split(",")[0];
+    const tm = byTag.get(tag) || new Map(); byTag.set(tag, tm);
+    tm.set(m, (tm.get(m) || 0) + v);
   }
+  const totalPanel = h("div", null, "panel");
+  totalPanel.appendChild(h("h3", "All workouts"));
+  totalPanel.appendChild(h("p", `${fmtNum(mins / 60)} hours; ${fmtNum(unlabelled / 60)} of them with no activity written down`, "sub"));
+  const tc = h("div", null, "chart"); totalPanel.appendChild(tc); box.appendChild(totalPanel);
+  totalPanel.style.gridColumn = "1 / -1";
+  columnChart(tc, months.map(m => ({ t: m, v: totalBy.get(monthKey(m)) || 0, label: fmtMonth(m) })),
+              { ymax: Math.max(1, ...totalBy.values()), height: 150, unit: "minutes", label: "Minutes per month, all workouts" });
   const total = t => [...byTag.get(t).values()].reduce((a, b) => a + b, 0);
-  let ranked = [...byTag.keys()].sort((a, b) => total(b) - total(a));
-  if (ranked.length > 6) {
-    const other = new Map();
-    for (const t of ranked.slice(5)) for (const [m, v] of byTag.get(t)) other.set(m, (other.get(m) || 0) + v);
-    ranked = ranked.slice(0, 5); byTag.set("all other", other); ranked.push("all other");
+  let ranked = [...byTag.keys()].filter(t => t !== "other").sort((a, b) => total(b) - total(a));
+  const rest = ranked.slice(5).concat(byTag.has("other") ? ["other"] : []);
+  ranked = ranked.slice(0, 5);
+  if (rest.length) {
+    const merged = new Map();
+    for (const t of rest) for (const [m, v] of byTag.get(t)) merged.set(m, (merged.get(m) || 0) + v);
+    byTag.set("everything else", merged); ranked.push("everything else");
   }
   const ymax = Math.max(1, ...ranked.flatMap(t => [...byTag.get(t).values()]));
   for (const t of ranked) {
@@ -560,12 +577,12 @@ function renderPolar() {
     panel.appendChild(h("h3", t.charAt(0).toUpperCase() + t.slice(1)));
     panel.appendChild(h("p", fmtNum(total(t) / 60, 1) + " hours", "sub"));
     const c = h("div", null, "chart"); panel.appendChild(c); box.appendChild(panel);
-    columnChart(c, months.map(m => ({ t: m, v: byTag.get(t).get(iso(m).slice(0, 7)) || 0, label: fmtMonth(m) })),
+    columnChart(c, months.map(m => ({ t: m, v: byTag.get(t).get(monthKey(m)) || 0, label: fmtMonth(m) })),
                 { ymax, unit: "minutes", label: t + " minutes per month" });
   }
   const tb = document.getElementById("polarTable"); tb.replaceChildren();
   dataTable(tb, ["Date", "Min", "Avg HR", "Max HR", "Kcal", "Effort", "Activity", "Comments"],
-            P.slice().reverse().map(p => [p.d, fmtNum(p.min), fmtNum(p.avg), fmtNum(p.max), fmtNum(p.kcal),
+            ALL.slice().reverse().map(p => [p.d, fmtNum(p.min), fmtNum(p.avg), fmtNum(p.max), fmtNum(p.kcal),
                                           p.int == null ? "–" : String(p.int), p.act || "", p.c || ""]),
             [0, 1, 1, 1, 1, 1, 0, 0]);
 }

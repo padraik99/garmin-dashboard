@@ -83,6 +83,14 @@ def test_year_hint():
     ("wup, IT (4x1:27), MB, TB", "intervals,medicine ball,other"),
     ("JJ", "jiu-jitsu"),
     ("physio", "physio"),
+    ("R=4.75, KB BJJ", "run,kickboxing,jiu-jitsu"),
+    ("grnd work, light bag", "grappling,bag work"),
+    ("wup T (6-7 (4), 4-6)", "tennis"),
+    ("wup, (8:34) IT x 5(1:23);  x 2 (37s)", "intervals"),
+    ("it X 1:45", "intervals"),
+    ("made it to the gym", "other"),           # English "it" is not intervals
+    ("bike ride to pool, shadowboxing, hike", "cycling,shadowboxing,hiking"),
+    ("unknown-watch didn't register", None),
     ("wup", None),
     (None, None),
 ])
@@ -93,12 +101,16 @@ def test_tags(text, tags):
 def test_parse_2006(book_2006):
     res = polar.parse_workbook(book_2006)
     by_date = {s.date: s for s in res.sessions}
-    assert sorted(by_date) == ["2006-01-02", "2006-01-04", "2006-02-01", "2006-02-02",
+    assert sorted(by_date) == ["2006-01-02", "2006-01-04", "2006-02-01", "2006-02-02", "2006-02-07",
                                "2006-02-11", "2006-05-03", "2006-06-02", "2006-06-03", "2006-06-05"]
     jan2 = by_date["2006-01-02"]
     assert (jan2.minutes, jan2.avg_hr, jan2.max_hr, jan2.kcal) == (38, 118, 143, 524)
     assert (jan2.in_zone_min, jan2.in_zone_pct, jan2.intensity) == (36, 95.0, 4.0)
     assert jan2.zones == [None] * 5 and jan2.comments == "steady pace"
+    # a day with only a remark is kept as a note row
+    assert {s.name: s for s in res.sheets}["Feb"].notes == 1
+    sick = by_date["2006-02-07"]
+    assert sick.comments == "sick" and sick.minutes is None and sick.kcal is None
     # Min blank: fall back to H/M; intensity that isn't a number is kept as text
     assert by_date["2006-02-02"].minutes == 89
     feb1 = by_date["2006-02-01"]
@@ -149,12 +161,12 @@ def test_not_xlsx(tmp_path):
 def test_import_is_idempotent_and_updates(tmp_path, book_2006):
     conn = db.connect(tmp_path / "g.db")
     r1 = polar.import_polar(conn, book_2006)
-    assert (r1.added, r1.updated, r1.unchanged) == (9, 0, 0)
+    assert (r1.added, r1.updated, r1.unchanged) == (10, 0, 0)
     r2 = polar.import_polar(conn, book_2006)
-    assert (r2.added, r2.updated, r2.unchanged) == (0, 0, 9)
+    assert (r2.added, r2.updated, r2.unchanged) == (0, 0, 10)
     conn.execute("UPDATE polar_sessions SET kcal = 1 WHERE date = '2006-01-02'")
     r3 = polar.import_polar(conn, book_2006)
-    assert (r3.added, r3.updated, r3.unchanged) == (0, 1, 8)
+    assert (r3.added, r3.updated, r3.unchanged) == (0, 1, 9)
     row = conn.execute("SELECT * FROM polar_sessions WHERE date = '2006-06-05'").fetchone()
     assert row["tags"] == "tennis" and row["zone2_min"] == 43 and row["sheet"] == "June"
     assert row["source_file"] == "workouts 2006.xlsx"
@@ -164,7 +176,7 @@ def test_cli_import_polar_folder(tmp_path, book_2006, book_08, capsys):
     dbp = str(tmp_path / "g.db")
     assert main(["import-polar", "--db", dbp, str(tmp_path)]) == 0
     out = capsys.readouterr().out
-    assert "workouts 2006.xlsx: 9 added" in out
+    assert "workouts 2006.xlsx: 10 added" in out
     assert "wrkts 08 (polar) copy.xlsx: 3 added" in out
     assert "July: skipped (3 rows dated in another month: a copied template?)" in out
     assert "Jan: skipped (no workouts)" in out

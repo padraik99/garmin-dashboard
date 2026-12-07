@@ -62,6 +62,8 @@ def print_polar_result(res: polar.PolarResult) -> None:
     for sh in res.sheets:
         if sh.status == "used":
             line = f"  {sh.name}: {sh.year}, {sh.sessions} workouts"
+            if sh.notes:
+                line += f" + {sh.notes} note-only day{'s' if sh.notes != 1 else ''}"
             if sh.off_month:
                 line += f", {sh.off_month} rows from another month skipped (template copy?)"
             if sh.weekday_mismatch:

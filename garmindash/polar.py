@@ -38,17 +38,23 @@ EXCEL_EPOCH = date(1899, 12, 30)
 ACTIVITY_TAGS = [
     (re.compile(r"^R\b|^R=|treadmill|\brun", re.I), "run"),
     (re.compile(r"\bKB\b"), "kickboxing"),
-    (re.compile(r"\bJJ\b"), "jiu-jitsu"),
-    (re.compile(r"\bLW\b|lunges|\bcore\b", re.I), "weights"),
-    (re.compile(r"^T\b|^T\s*\(|tennis|serving", re.I), "tennis"),
-    (re.compile(r"\bIT\b"), "intervals"),
+    (re.compile(r"\bB?JJ\b"), "jiu-jitsu"),
+    (re.compile(r"grappl|gr(ou)?nd\s*work", re.I), "grappling"),
+    (re.compile(r"\bLW\b|lunges|\bcore\b|sit-?ups", re.I), "weights"),
+    (re.compile(r"^T\b|\bT\s*\(|tennis|serving", re.I), "tennis"),
+    (re.compile(r"\bIT\b|(?i:^it\s+x)"), "intervals"),  # not the English "it"
     (re.compile(r"ell?i?pt", re.I), "elliptical"),
-    (re.compile(r"bag\s*w", re.I), "bag work"),
+    (re.compile(r"\bbag\b|bag\s*w", re.I), "bag work"),
+    (re.compile(r"shadow\s*box", re.I), "shadowboxing"),
+    (re.compile(r"rowing", re.I), "rowing"),
+    (re.compile(r"\bbike\b|cycl", re.I), "cycling"),
+    (re.compile(r"\bhike|hiking", re.I), "hiking"),
     (re.compile(r"\bMB\b"), "medicine ball"),
     (re.compile(r"skipping|jump\s*rope", re.I), "skipping"),
     (re.compile(r"physio", re.I), "physio"),
 ]
-IGNORED_PARTS = re.compile(r"^(wup|warm[\s-]?up)$", re.I)
+# Warm-ups, stray set/score fragments ("x 2 (37s)", "4-6"), and "unknown".
+IGNORED_PARTS = re.compile(r"^(wup|warm[\s-]?up|x\s*\d.*|\d+-\d+\)?|unknown.*)$", re.I)
 
 HEADER_ALIASES = {
     "date": "date", "min": "minutes", "avg hr": "avg_hr", "max hr": "max_hr",
@@ -161,7 +167,8 @@ class SheetReport:
     status: str            # "used", "skipped"
     detail: str = ""
     year: int | None = None
-    sessions: int = 0
+    sessions: int = 0      # rows with minutes, HR or kcal
+    notes: int = 0         # rows with only text ("sick", "sprained ankle")
     off_month: int = 0     # rows dated in another month (template copies)
     weekday_mismatch: int = 0
 
@@ -351,9 +358,12 @@ def parse_workbook(path: str | Path) -> PolarResult:
             if d.month != month:
                 rep.off_month += 1
                 continue
-            rep.sessions += 1
+            if s.minutes or s.avg_hr or s.kcal:
+                rep.sessions += 1
+            else:
+                rep.notes += 1
             res.sessions.append(s)
-        if not rep.sessions:
+        if not (rep.sessions or rep.notes):
             rep.status = "skipped"
             rep.detail = (f"{rep.off_month} rows dated in another month: a copied template?"
                           if rep.off_month else "no workouts")
@@ -368,8 +378,10 @@ def _session(d: date, get, sheet: str) -> Session | None:
     activity = _clean(get("activity"))
     activity = None if activity is None else str(activity)
     avg_hr, kcal = _int(get("avg_hr")), _int(get("kcal"))
-    if not (minutes or avg_hr or kcal or activity):
-        return None  # rest day, or only a remark like "sick"
+    if not (minutes or avg_hr or kcal or activity or _clean(get("comments"))):
+        return None  # empty day
+    # Rows with only text ("sick", "arrived in NY") are kept as notes; the
+    # dashboard counts a row as a workout only if it has minutes, HR or kcal.
     raw_int = _clean(get("intensity"))
     intensity = _num(raw_int)
     pct = _num(get("in_zone_pct"))
