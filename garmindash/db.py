@@ -89,6 +89,29 @@ CREATE TABLE IF NOT EXISTS workout_corrections (
     PRIMARY KEY (fitnotes_id, field)
 );
 
+-- Hand-kept Polar logs (2006-2008 spreadsheets), one row per training day.
+CREATE TABLE IF NOT EXISTS polar_sessions (
+    date            TEXT PRIMARY KEY,
+    minutes         INTEGER,
+    avg_hr          INTEGER,
+    max_hr          INTEGER,
+    kcal            INTEGER,
+    zone1_min       INTEGER,
+    zone2_min       INTEGER,
+    zone3_min       INTEGER,
+    zone4_min       INTEGER,
+    zone5_min       INTEGER,
+    in_zone_min     INTEGER,           -- early sheets: one target zone instead of five
+    in_zone_pct     REAL,
+    intensity       REAL,              -- own 1-10 effort rating
+    intensity_text  TEXT,              -- when the rating wasn't a number, e.g. '1-4'
+    activity        TEXT,              -- as typed, e.g. 'wup, R=2, LW, bagwork'
+    tags            TEXT,              -- derived: 'run,weights,bag work'
+    comments        TEXT,
+    source_file     TEXT,
+    sheet           TEXT
+);
+
 CREATE INDEX IF NOT EXISTS activities_start ON activities(start_utc);
 """
 

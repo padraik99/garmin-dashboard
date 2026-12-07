@@ -48,3 +48,17 @@ def test_update_with_nothing_to_import_still_builds(tmp_path, capsys):
                  "--out", str(out), "--no-open"]) == 0
     text = capsys.readouterr().out
     assert "no .fitnotes backup found" in text and out.exists()
+
+
+def test_update_imports_polar_folder(tmp_path, capsys):
+    from test_polar import ONE_ZONE
+    from xlsxfixture import write_xlsx
+    data = tmp_path / "data"
+    (data / "polar").mkdir(parents=True)
+    write_xlsx(data / "polar" / "workouts 2006.xlsx",
+               {"Jan": [ONE_ZONE, ["Mon Jan-2", 38, 118, 143, 36, 0.95, 524, 4.0, "R"]]})
+    (data / "polar" / "~$workouts 2006.xlsx").write_bytes(b"excel lock file")
+    args = ["update", "--db", str(tmp_path / "g.db"), "--data", str(data),
+            "--out", str(tmp_path / "d.html"), "--no-open"]
+    assert main(args) == 0
+    assert "Polar log: workouts 2006.xlsx: 1 added" in capsys.readouterr().out
