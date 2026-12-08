@@ -69,11 +69,17 @@ def gather(conn: sqlite3.Connection) -> dict:
              for ex in top]
     for s in sessions.values():
         s["vol"] = round(s["vol"])
+    polar = [{"d": r["date"], "min": r["minutes"], "avg": r["avg_hr"], "max": r["max_hr"],
+              "kcal": r["kcal"], "int": r["intensity"] if r["intensity"] is not None
+              else r["intensity_text"], "act": r["activity"], "tags": r["tags"],
+              "c": r["comments"]}
+             for r in conn.execute("SELECT * FROM polar_sessions ORDER BY date")]
     return {
         "sessions": [sessions[d] for d in sorted(sessions)],
         "catMonth": [{"m": m, "c": c, "n": n} for (m, c), n in sorted(cat_month.items())],
         "lifts": lifts,
         "notes": notes[::-1],
+        "polar": polar,
         "unit": "lb",
     }
 
@@ -219,6 +225,13 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     <div class="head"><h2>Exercise notes</h2>
       <p class="sub">Most recent first</p></div>
     <div id="notes"></div>
+  </section>
+
+  <section class="card" id="polarCard" hidden>
+    <div class="head"><h2>Polar log</h2>
+      <p class="sub" id="polarSub"></p></div>
+    <div class="multiples" id="polarMix"></div>
+    <div id="polarTable"></div>
   </section>
 
   <p class="note">Sleep, heart rate, HRV and runs appear once the Garmin export is imported.</p>
@@ -404,7 +417,7 @@ function columnChart(container, cols, opts) {
       el("path", { d: `M${x} ${Y(0)} V${y + r} Q${x} ${y} ${x + r} ${y} H${x + bw - r} Q${x + bw} ${y} ${x + bw} ${y + r} V${Y(0)} Z`, fill: "var(--s1)" }, svg);
     }
     const hit = el("rect", { x: m.l + slot * i, y: 0, width: slot, height: H - m.b, fill: "transparent", tabindex: -1 }, svg);
-    const show = () => tip.show([[c.label], ["sets", fmtNum(c.v)]], Xc(i), Y(c.v));
+    const show = () => tip.show([[c.label], [opts.unit || "sets", fmtNum(c.v)]], Xc(i), Y(c.v));
     hit.addEventListener("pointerenter", show);
     hit.addEventListener("pointerleave", () => tip.hide());
   });
@@ -515,6 +528,65 @@ function renderNotes(start) {
   tbl.appendChild(tb); wrap.appendChild(tbl); box.appendChild(wrap);
 }
 
+// Polar log (2006-2008): its own time span, so the range buttons don't apply.
+function renderPolar() {
+  const ALL = DATA.polar, card = document.getElementById("polarCard");
+  // Rows with only text ("sick", a body-fat reading) are notes, not workouts.
+  const P = ALL.filter(p => p.min || p.avg || p.kcal);
+  if (!P.length) { card.hidden = true; return; }
+  card.hidden = false;
+  const mins = P.reduce((a, p) => a + (p.min || 0), 0);
+  document.getElementById("polarSub").textContent =
+    `${fmtNum(P.length)} workouts, ${fmtNum(mins / 60)} hours, ${fmtDate(ms(P[0].d))} to ${fmtDate(ms(P[P.length - 1].d))}. ` +
+    "Total minutes per month, then minutes by the first activity listed that day, for the days with one. " +
+    "The range buttons don't apply here.";
+  const box = document.getElementById("polarMix"); box.replaceChildren();
+  const months = []; const d = new Date(ms(P[0].d.slice(0, 7) + "-01"));
+  const last = P[P.length - 1].d.slice(0, 7);
+  while (iso(d.getTime()).slice(0, 7) <= last) { months.push(d.getTime()); d.setUTCMonth(d.getUTCMonth() + 1); }
+  const monthKey = t => iso(t).slice(0, 7);
+  const totalBy = new Map(), byTag = new Map();
+  let unlabelled = 0;
+  for (const p of P) {
+    const m = p.d.slice(0, 7), v = p.min || 0;
+    totalBy.set(m, (totalBy.get(m) || 0) + v);
+    if (!p.tags) { unlabelled += v; continue; }
+    const tag = p.tags.split(",")[0];
+    const tm = byTag.get(tag) || new Map(); byTag.set(tag, tm);
+    tm.set(m, (tm.get(m) || 0) + v);
+  }
+  const totalPanel = h("div", null, "panel");
+  totalPanel.appendChild(h("h3", "All workouts"));
+  totalPanel.appendChild(h("p", `${fmtNum(mins / 60)} hours; ${fmtNum(unlabelled / 60)} of them with no activity written down`, "sub"));
+  const tc = h("div", null, "chart"); totalPanel.appendChild(tc); box.appendChild(totalPanel);
+  totalPanel.style.gridColumn = "1 / -1";
+  columnChart(tc, months.map(m => ({ t: m, v: totalBy.get(monthKey(m)) || 0, label: fmtMonth(m) })),
+              { ymax: Math.max(1, ...totalBy.values()), height: 150, unit: "minutes", label: "Minutes per month, all workouts" });
+  const total = t => [...byTag.get(t).values()].reduce((a, b) => a + b, 0);
+  let ranked = [...byTag.keys()].filter(t => t !== "other").sort((a, b) => total(b) - total(a));
+  const rest = ranked.slice(5).concat(byTag.has("other") ? ["other"] : []);
+  ranked = ranked.slice(0, 5);
+  if (rest.length) {
+    const merged = new Map();
+    for (const t of rest) for (const [m, v] of byTag.get(t)) merged.set(m, (merged.get(m) || 0) + v);
+    byTag.set("everything else", merged); ranked.push("everything else");
+  }
+  const ymax = Math.max(1, ...ranked.flatMap(t => [...byTag.get(t).values()]));
+  for (const t of ranked) {
+    const panel = h("div", null, "panel");
+    panel.appendChild(h("h3", t.charAt(0).toUpperCase() + t.slice(1)));
+    panel.appendChild(h("p", fmtNum(total(t) / 60, 1) + " hours", "sub"));
+    const c = h("div", null, "chart"); panel.appendChild(c); box.appendChild(panel);
+    columnChart(c, months.map(m => ({ t: m, v: byTag.get(t).get(monthKey(m)) || 0, label: fmtMonth(m) })),
+                { ymax, unit: "minutes", label: t + " minutes per month" });
+  }
+  const tb = document.getElementById("polarTable"); tb.replaceChildren();
+  dataTable(tb, ["Date", "Min", "Avg HR", "Max HR", "Kcal", "Effort", "Activity", "Comments"],
+            ALL.slice().reverse().map(p => [p.d, fmtNum(p.min), fmtNum(p.avg), fmtNum(p.max), fmtNum(p.kcal),
+                                          p.int == null ? "–" : String(p.int), p.act || "", p.c || ""]),
+            [0, 1, 1, 1, 1, 1, 0, 0]);
+}
+
 function renderAll() {
   const start = rangeStart();
   const s = DATA.sessions;
@@ -522,6 +594,7 @@ function renderAll() {
     ? `FitNotes, ${fmtDate(ms(s[0].d))} to ${fmtDate(ms(s[s.length - 1].d))}`
     : "No workouts imported yet. Run import-fitnotes, then rebuild this page.";
   renderTiles(start); renderWeekly(start); renderLifts(start); renderMix(start); renderNotes(start);
+  renderPolar();
 }
 
 const rangeBox = document.getElementById("range");

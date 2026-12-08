@@ -4,8 +4,9 @@ from __future__ import annotations
 import argparse
 import sqlite3
 import sys
+from pathlib import Path
 
-from garmindash import corrections, db, export, fit, fitnotes, report, update
+from garmindash import corrections, db, export, fit, fitnotes, polar, report, update
 
 STATUS_MARK = {"used": "USED", "known": "known", "unrecognised": "FLAG",
                "skipped": "skip", "error": "ERROR"}
@@ -53,6 +54,38 @@ def cmd_import_fitnotes(args) -> int:
     for unit, n in sorted(res.unknown_units.items()):
         print(f"  {n} sets have distance in an unmapped unit, stored as '{unit}'; "
               "check one in FitNotes and add the code to DISTANCE_UNITS in garmindash/fitnotes.py")
+    return 0
+
+
+def print_polar_result(res: polar.PolarResult) -> None:
+    print(f"{res.file}: {res.added} added, {res.updated} updated, {res.unchanged} unchanged")
+    for sh in res.sheets:
+        if sh.status == "used":
+            line = f"  {sh.name}: {sh.year}, {sh.sessions} workouts"
+            if sh.notes:
+                line += f" + {sh.notes} note-only day{'s' if sh.notes != 1 else ''}"
+            if sh.off_month:
+                line += f", {sh.off_month} rows from another month skipped (template copy?)"
+            if sh.weekday_mismatch:
+                line += f", {sh.weekday_mismatch} dates whose weekday doesn't fit {sh.year}"
+        else:
+            line = f"  {sh.name}: skipped ({sh.detail})"
+        print(line)
+
+
+def cmd_import_polar(args) -> int:
+    conn = db.connect(args.db)
+    target = Path(args.path)
+    files = polar.polar_files(target) if target.is_dir() else [target]
+    if not files:
+        print(f"no .xlsx files in {target}")
+        return 1
+    try:
+        for f in files:
+            print_polar_result(polar.import_polar(conn, f))
+    except (polar.PolarError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
@@ -147,7 +180,7 @@ def cmd_update(args) -> int:
     conn = db.connect(args.db)
     try:
         res = update.run(conn, args.data, args.out)
-    except (fitnotes.FitNotesError, sqlite3.DatabaseError) as exc:
+    except (fitnotes.FitNotesError, polar.PolarError, sqlite3.DatabaseError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     for w in res.warnings:
@@ -161,6 +194,9 @@ def cmd_update(args) -> int:
     if res.fit is not None:
         print("watch files: ", end="")
         _print_fit_result(res.fit)
+    for pr in res.polar:
+        print("Polar log: ", end="")
+        print_polar_result(pr)
     n = conn.execute("SELECT COUNT(DISTINCT date) FROM workouts").fetchone()[0]
     print(f"dashboard: wrote {res.report} ({n} workouts)")
     if not args.no_open:
@@ -191,6 +227,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--date-format", default=None,
                     help="CSV only: strptime format if dates are not YYYY-MM-DD, e.g. %%d/%%m/%%Y")
     sp.set_defaults(func=cmd_import_fitnotes)
+
+    sp = with_db(sub.add_parser(
+        "import-polar", help="import old Polar log spreadsheets (.xlsx, one tab per month)"))
+    sp.add_argument("path", help=".xlsx file, or a folder of them")
+    sp.set_defaults(func=cmd_import_polar)
 
     sp = with_db(sub.add_parser(
         "correct-workout", help="fix a FitNotes set that can't be edited in the app",

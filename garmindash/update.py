@@ -2,8 +2,9 @@
 
 Looks for the newest FitNotes backup (*.fitnotes) in the data folder and in
 any extra folders listed in data/sources.txt, imports activity FIT files
-from data/fit/, and rebuilds dashboard.html. Every import is idempotent, so
-running it with nothing new changes nothing.
+from data/fit/ and old Polar log spreadsheets from data/polar/, and rebuilds
+dashboard.html. Every import is idempotent, so running it with nothing new
+changes nothing.
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from garmindash import fit, fitnotes, report
+from garmindash import fit, fitnotes, polar, report
 
 
 @dataclass
@@ -20,6 +21,7 @@ class UpdateResult:
     backup: Path | None = None
     workouts: fitnotes.FitNotesResult | None = None
     fit: fit.FitImportResult | None = None
+    polar: list[polar.PolarResult] = field(default_factory=list)
     report: Path | None = None
     warnings: list[str] = field(default_factory=list)
 
@@ -61,5 +63,8 @@ def run(conn: sqlite3.Connection, data_dir: str | Path, out: str | Path) -> Upda
     fit_dir = data_dir / "fit"
     if fit_dir.is_dir():
         res.fit = fit.import_fit_folder(conn, fit_dir)
+    polar_dir = data_dir / "polar"
+    if polar_dir.is_dir():
+        res.polar = [polar.import_polar(conn, f) for f in polar.polar_files(polar_dir)]
     res.report = report.build(conn, out)
     return res

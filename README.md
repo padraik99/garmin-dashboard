@@ -46,7 +46,8 @@ After the one-time setup, refreshing the dashboard is one step:
 1. imports the newest FitNotes backup (`*.fitnotes`) it finds in `data\`, and
    in any extra folders listed in `data\sources.txt`,
 2. imports activity FIT files you've copied into `data\fit\`,
-3. rebuilds `dashboard.html` and opens it.
+3. imports old Polar log spreadsheets (`*.xlsx`) in `data\polar\`,
+4. rebuilds `dashboard.html` and opens it.
 
 Running it with nothing new changes nothing, since every import skips what's
 already in the database. The same thing from PowerShell is
@@ -180,6 +181,47 @@ Mixing the two is safe. A later backup import takes over matching CSV rows
 instead of duplicating them, and a CSV import never overwrites rows that came
 from a backup.
 
+### `import-polar <file or folder>`
+
+For the hand-kept Polar logs from 2006–2008: Google Sheets with one tab per
+month and one row per day. Download each one from Google Sheets with
+File → Download → Microsoft Excel (.xlsx), save it in `data\polar\`, then:
+
+```bash
+python -m garmindash import-polar data/polar
+```
+
+(`update.bat` also does this on every run.) It prints, for each tab, the year
+it settled on and how many workouts it read, so you can check them against
+the sheet. How it reads the sheets:
+
+- **Years.** The dates are typed without a year ("Mon Jan-2"), so the year
+  comes from the weekday: the year nearest the one in the file name
+  (`workouts 2006` → 2006, `wrkts 08` → 2008) in which that date falls on that
+  weekday. Each tab is worked out separately, so a leftover 2007 tab in the
+  2008 file comes out as 2007. A file with no year in its name and no
+  weekdays in its dates is refused; put the year in the file name. Real date
+  cells are used as they are.
+- **Template copies.** Rows dated in a different month from their tab (a
+  "July" tab still showing Jun-1…Jun-30) are skipped and counted.
+- **Tabs that aren't months** (body-fat calculator, notes) are skipped.
+- **Columns** are found by their header, since they move between months. The
+  early single "In Zone" figure goes in `in_zone_min`; the later five zone
+  columns go in `zone1_min`…`zone5_min`.
+- **Every day with anything written in it is kept**, but only days with
+  minutes, heart rate or calories count as workouts. Days with only a remark
+  ("sick", "sprained ankle", a body-fat reading) are stored as notes and
+  listed in the dashboard's data table.
+- **Activity codes** become tags for the dashboard: R → run, KB → kickboxing,
+  JJ/BJJ → jiu-jitsu, LW → weights, T → tennis, IT → intervals, MB →
+  medicine ball, plus grappling, elliptical, bag work, shadowboxing,
+  skipping, rowing, cycling, hiking and physio by name. Warm-ups ("wup"),
+  stray set or score fragments ("x 2 (37s)", "4-6") and "unknown" are
+  ignored. Anything else, such as TB, is tagged `other`. The activity text is
+  always kept exactly as typed.
+
+Re-importing is safe: one row per date, and changed rows are updated.
+
 ### `correct-workout <date> <exercise> [set field=value ...]`
 
 For FitNotes sets you can't fix in the app. List a day's sets for an exercise
@@ -210,7 +252,8 @@ python -m garmindash update
 ```
 
 What `update.bat` runs: the newest `.fitnotes` backup from `data/` and the
-folders in `data/sources.txt`, then FIT files in `data/fit/`, then `report`.
+folders in `data/sources.txt`, then FIT files in `data/fit/`, then Polar
+spreadsheets in `data/polar/`, then `report`.
 `--data DIR` looks somewhere other than `data/`, `--out FILE` and
 `--no-open` work as for `report`.
 
@@ -241,6 +284,10 @@ What it shows, with a time-range switch (all time, 2 years, 1 year,
 - **Training mix:** sets per month for your 5–6 biggest categories, on a
   shared scale.
 - **Exercise notes:** your FitNotes comments, newest first.
+- **Polar log** (once imported): total minutes per month for the 2006–2008
+  logs, then minutes per month by activity for the days that name one (most
+  of 2008 doesn't), and every day, notes included, in the data table. It covers its own
+  years, so the range switch doesn't apply to it.
 
 Every chart has a "Show data table" link with the numbers behind it, and
 hovering a chart shows the values at that point. Light and dark mode follow
@@ -324,10 +371,23 @@ series for the dashboard.
 
 Manual fixes from `correct-workout`: `fitnotes_id`, `field`, `value`, `note`.
 
+### `polar_sessions` (key: `date`)
+
+| column | |
+|---|---|
+| `minutes`, `avg_hr`, `max_hr`, `kcal` | |
+| `zone1_min` … `zone5_min` | minutes per heart-rate zone (sheets from mid-2006 on) |
+| `in_zone_min`, `in_zone_pct` | the earlier single target-zone figure |
+| `intensity` | your own effort rating; `intensity_text` when it wasn't a number (e.g. `1-4`) |
+| `activity` | as typed, e.g. `wup, R=2, LW, bagwork` |
+| `tags` | derived from `activity`, e.g. `run,weights,bag work` |
+| `comments`, `source_file`, `sheet` | |
+
 ## Tests
 
 `python -m pytest`. Fixtures are synthetic and generated at test time:
 `tests/fitwriter.py` is a small FIT encoder (written from the FIT protocol
 spec, including developer fields), and `tests/conftest.py` builds a fake
 export ZIP, fake FitNotes CSVs and a fake `.fitnotes` backup
-with the app's table layout. No real personal data is in this repo.
+with the app's table layout, and `tests/xlsxfixture.py` writes small `.xlsx`
+files laid out like the Polar log sheets. No real personal data is in this repo.
