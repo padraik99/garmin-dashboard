@@ -38,6 +38,40 @@ python -m pytest
 Keep personal files in `data/` (git-ignored, as are `*.db`, `*.zip`, `*.fit`
 and `*.csv` outside `tests/`).
 
+## Everyday use
+
+After the one-time setup, refreshing the dashboard is one step:
+**double-click `update.bat`** in the project folder. It:
+
+1. imports the newest FitNotes backup (`*.fitnotes`) it finds in `data\`, and
+   in any extra folders listed in `data\sources.txt`,
+2. imports activity FIT files you've copied into `data\fit\`,
+3. rebuilds `dashboard.html` and opens it.
+
+Running it with nothing new changes nothing, since every import skips what's
+already in the database. The same thing from PowerShell is
+`.venv\Scripts\python.exe -m garmindash update`.
+
+**Skipping the copy step.** If FitNotes saves its backups to a cloud folder
+that syncs to this PC (for example Google Drive for desktop), list that folder
+in `data\sources.txt`, one folder per line, e.g.
+
+```
+G:\My Drive\FitNotes
+```
+
+Then a new backup from the phone shows up on its own, and `update.bat` picks
+the newest one. `data\` is git-ignored, so the paths stay private.
+
+**Watch files.** Copy the files from the watch's `GARMIN\Activity` folder into
+`data\fit\` with File Explorer. The Venu 2 may show up under This PC as a
+device rather than a drive letter, which is why this step is a manual copy.
+
+**On a schedule.** `update.bat quiet` does the same without opening the browser
+or waiting for a key press, so Windows Task Scheduler can run it daily: Create
+Basic Task → Daily → Start a program → `update.bat`, add argument `quiet`,
+and set "Start in" to the project folder.
+
 ## Commands
 
 Every import command takes `--db PATH` (default `garmin.db` in the current
@@ -168,6 +202,17 @@ one. Corrections are stored in `workout_corrections` and re-applied on every
 later backup import, so a newer backup never undoes them. To change one, run
 the command again with the new value. Only sets imported from a `.fitnotes`
 backup can be corrected, because CSV rows have no stable id.
+
+### `update`
+
+```bash
+python -m garmindash update
+```
+
+What `update.bat` runs: the newest `.fitnotes` backup from `data/` and the
+folders in `data/sources.txt`, then FIT files in `data/fit/`, then `report`.
+`--data DIR` looks somewhere other than `data/`, `--out FILE` and
+`--no-open` work as for `report`.
 
 ### `report`
 

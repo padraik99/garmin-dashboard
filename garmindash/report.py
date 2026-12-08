@@ -145,6 +145,8 @@ header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: end;
 .range button { border: 0; background: none; color: var(--ink-2); font: inherit;
   font-size: 13px; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
 .range button[aria-pressed="true"] { background: var(--page); color: var(--ink); font-weight: 600; }
+.range button:focus { outline: none; }
+.range button:focus-visible { outline: 2px solid var(--s1); outline-offset: 1px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 12px; margin-bottom: 16px; }
 .tile, .card { background: var(--surface); border: 1px solid var(--ring); border-radius: 12px; }
@@ -174,7 +176,7 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--grid
   vertical-align: top; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tablewrap { max-height: 320px; overflow: auto; }
-.empty { color: var(--ink-2); padding: 24px 0; text-align: center; }
+.empty { color: var(--ink-2); padding: 24px 0; text-align: center; grid-column: 1 / -1; }
 .note { color: var(--ink-2); font-size: 13px; }
 </style>
 </head>
@@ -437,7 +439,8 @@ function renderTiles(start) {
        (diff > 0 ? "+" : diff < 0 ? "−" : "±") + Math.abs(diff) + " vs the 12 weeks before",
        diff > 0 ? "up" : diff < 0 ? "down" : "");
   const lastT = DATA.sessions.length ? ms(DATA.sessions[DATA.sessions.length - 1].d) : null;
-  tile("Last workout", lastT ? fmtDate(lastT) : "–", lastT ? Math.round((TODAY - lastT) / DAY) + " days ago" : "");
+  const ago = lastT == null ? "" : (n => n === 0 ? "today" : n === 1 ? "yesterday" : n + " days ago")(Math.round((TODAY - lastT) / DAY));
+  tile("Last workout", lastT ? fmtDate(lastT) : "–", ago);
 }
 
 function renderWeekly(start) {
