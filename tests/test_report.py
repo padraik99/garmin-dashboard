@@ -1,6 +1,7 @@
 import json
+import math
 import re
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -72,3 +73,105 @@ def test_cli_report(conn, db_path, tmp_path, capsys):
     assert main(["report", "--db", str(db_path), "--out", str(out), "--no-open"]) == 0
     assert out.exists() and "Training dashboard" in out.read_text(encoding="utf-8")
     assert "(3 workouts)" in capsys.readouterr().out
+
+
+# ---- HRV
+
+def add_breathe(conn, local, pre, post=None, hr_pre=60.0, hr_post=56.0, clean_pre=95, clean_post=95,
+                pattern="resonance"):
+    cur = conn.execute(
+        "INSERT INTO activities (start_utc, start_local, sport, sub_sport) VALUES (?, ?, 'meditation', 'breathing')",
+        (local + "Z", local))
+    extra = json.dumps({"clean_pct_pre": clean_pre, "clean_pct_post": clean_post})
+    conn.execute(
+        "INSERT INTO breathe_sessions (activity_id, start_utc, pattern, minutes, breaths, hr_pre, hr_post, "
+        "rmssd_pre, rmssd_post, extra_json) VALUES (?, ?, ?, 10, 60, ?, ?, ?, ?, ?)",
+        (cur.lastrowid, local + "Z", pattern, hr_pre, hr_post, pre, post, extra))
+
+
+def test_hrv_empty(db_path):
+    data = report.hrv_model(db.connect(db_path), today=date(2026, 3, 1))
+    assert data["sessions"] == [] and data["trend"] == [] and data["effect"] is None
+
+
+def test_hrv_rolling_average_is_geometric_and_needs_three(db_path):
+    c = db.connect(db_path)
+    add_breathe(c, "2026-03-01T21:00:00", 40)
+    add_breathe(c, "2026-03-02T21:00:00", 90)
+    add_breathe(c, "2026-03-03T21:00:00", 60)
+    c.commit()
+    trend = report.hrv_model(c, today=date(2026, 3, 3))["trend"]
+    assert [p["d"] for p in trend] == ["2026-03-01", "2026-03-02", "2026-03-03"]
+    assert trend[1]["avg7"] is None and trend[1]["n7"] == 2
+    # mean of logs, back-transformed: (40*90*60)^(1/3) = 60.0, not the arithmetic 63.3
+    assert trend[2]["avg7"] == pytest.approx(60.0, abs=0.05)
+    assert trend[2]["hr7"] == 60.0
+    assert trend[2]["base"] is None and trend[2]["status"] is None  # under 14 readings
+
+
+def test_hrv_skips_doubtful_and_keeps_first_reading_per_day(db_path):
+    c = db.connect(db_path)
+    add_breathe(c, "2026-03-01T07:00:00", 30, clean_pre=60)    # under 80% clean: left out
+    add_breathe(c, "2026-03-01T21:00:00", 50)                  # first usable that day
+    add_breathe(c, "2026-03-01T22:00:00", 80)                  # second session, already relaxed
+    add_breathe(c, "2026-03-02T21:00:00", None)                # no RMSSD at all
+    c.commit()
+    data = report.hrv_model(c, today=date(2026, 3, 2))
+    assert [s["okPre"] for s in data["sessions"]] == [False, True, True, False]
+    assert data["sessions"][0]["cleanPre"] == 60
+    assert [(p["d"], p["v"]) for p in data["trend"]] == [("2026-03-01", 50.0), ("2026-03-02", None)]
+
+
+def test_hrv_baseline_band_and_status(db_path):
+    c = db.connect(db_path)
+    # 20 days alternating 50/60 ms, then a week at 35 ms
+    for i in range(20):
+        add_breathe(c, (date(2026, 1, 1) + timedelta(days=i)).isoformat() + "T21:00:00", 50 if i % 2 else 60)
+    for i in range(20, 27):
+        add_breathe(c, (date(2026, 1, 1) + timedelta(days=i)).isoformat() + "T21:00:00", 35)
+    c.commit()
+    trend = report.hrv_model(c, today=date(2026, 1, 27))["trend"]
+    day20 = trend[19]
+    assert day20["status"] == "normal" and day20["lo"] < day20["avg7"] < day20["hi"]
+    assert day20["base"] == pytest.approx(math.sqrt(50 * 60), abs=0.1)
+    assert trend[-1]["status"] == "below" and trend[-1]["avg7"] == pytest.approx(35.0, abs=0.05)
+
+
+def test_hrv_trend_runs_to_today_and_goes_stale(db_path):
+    c = db.connect(db_path)
+    for i in range(3):
+        add_breathe(c, f"2026-03-0{i + 1}T21:00:00", 50)
+    c.commit()
+    trend = report.hrv_model(c, today=date(2026, 3, 12))["trend"]
+    assert trend[-1]["d"] == "2026-03-12"
+    assert trend[-1]["avg7"] is None and trend[2]["avg7"] == 50.0
+
+
+def test_hrv_session_effect_is_median_ratio(db_path):
+    c = db.connect(db_path)
+    add_breathe(c, "2026-03-01T21:00:00", 40, post=60)   # +50%
+    add_breathe(c, "2026-03-02T21:00:00", 50, post=55)   # +10%
+    add_breathe(c, "2026-03-03T21:00:00", 50, post=45)   # -10%
+    add_breathe(c, "2026-03-04T21:00:00", 50, post=99, clean_post=50)  # doubtful: excluded
+    c.commit()
+    assert report.hrv_model(c, today=date(2026, 3, 4))["effect"] == {"pct": 10, "n": 3}
+
+
+def test_hrv_uses_local_date(db_path):
+    c = db.connect(db_path)
+    cur = c.execute("INSERT INTO activities (start_utc, start_local, sport) VALUES "
+                    "('2026-03-02T03:30:00Z', '2026-03-01T21:30:00', 'meditation')")
+    c.execute("INSERT INTO breathe_sessions (activity_id, start_utc, rmssd_pre) VALUES (?, '2026-03-02T03:30:00Z', 45)",
+              (cur.lastrowid,))
+    c.commit()
+    data = report.hrv_model(c, today=date(2026, 3, 1))
+    assert data["sessions"][0]["d"] == "2026-03-01" and data["sessions"][0]["cleanPre"] is None
+    assert data["sessions"][0]["okPre"]   # no clean % recorded: trusted
+
+
+def test_report_embeds_hrv(conn):
+    add_breathe(conn, "2026-02-20T21:00:00", 48, post=62)
+    conn.commit()
+    data = embedded(report.render(report.gather(conn, date(2026, 3, 1)), today=date(2026, 3, 1)))
+    assert data["hrv"]["sessions"][0]["pre"] == 48.0
+    assert data["hrv"]["trend"][-1]["d"] == "2026-03-01"

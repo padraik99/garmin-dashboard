@@ -7,13 +7,25 @@ offline and the data never leaves the machine.
 from __future__ import annotations
 
 import json
+import math
+import re
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 LB_PER_KG = 2.20462  # FitNotes' own factor; keeps converted backups exact
 MAX_E1RM_REPS = 12   # Epley gets unreliable past ~12 reps
 TOP_LIFTS = 6
+
+# HRV model (see README, "Reading your HRV"). All averaging is done on
+# ln(RMSSD), the convention in the HRV-monitoring literature, because RMSSD is
+# right-skewed; values are turned back into ms only for display.
+HRV_MIN_CLEAN = 80     # % clean differences below which a reading is left out
+HRV_WEEK_DAYS = 7      # rolling-average window
+HRV_WEEK_MIN = 3       # readings needed in that window
+HRV_BASE_DAYS = 60     # baseline window
+HRV_BASE_MIN = 14      # readings needed for a baseline
+HRV_BAND_SD = 0.5      # normal range = baseline mean ± this many SDs (in ln units)
 
 
 def _lb(weight, unit):
@@ -29,7 +41,112 @@ def e1rm(weight_lb: float, reps: int) -> float | None:
     return weight_lb if reps == 1 else weight_lb * (1 + reps / 30)
 
 
-def gather(conn: sqlite3.Connection) -> dict:
+def _norm(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+def _clean_pcts(extra_json: str | None) -> tuple:
+    """clean_pct_pre / clean_pct_post from the developer fields kept verbatim."""
+    try:
+        extra = json.loads(extra_json) if extra_json else {}
+    except ValueError:
+        extra = {}
+    norm = {_norm(k): v for k, v in extra.items()} if isinstance(extra, dict) else {}
+    out = []
+    for key in ("clean_pct_pre", "clean_pct_post"):
+        v = norm.get(key)
+        out.append(v if isinstance(v, (int, float)) and not isinstance(v, bool) else None)
+    return tuple(out)
+
+
+def _usable(rmssd, clean) -> bool:
+    return rmssd is not None and rmssd > 0 and (clean is None or clean >= HRV_MIN_CLEAN)
+
+
+def _r(v, dp=1):
+    return None if v is None else round(v, dp)
+
+
+def hrv_model(conn: sqlite3.Connection, today: date | None = None) -> dict:
+    """Breathe sessions plus a daily trend of the pre-session RMSSD.
+
+    Only the "before" window feeds the trend: the "after" window follows paced
+    slow breathing, which raises RMSSD for a while, so it measures the
+    session's effect rather than your baseline.
+    """
+    today = today or date.today()
+    rows = conn.execute(
+        "SELECT COALESCE(a.start_local, b.start_utc) AS t, b.pattern, b.minutes, "
+        "b.breaths, b.hr_pre, b.hr_post, b.rmssd_pre, b.rmssd_post, b.extra_json "
+        "FROM breathe_sessions b LEFT JOIN activities a ON a.id = b.activity_id "
+        "ORDER BY t").fetchall()
+
+    sessions, daily = [], {}
+    for r in rows:
+        clean_pre, clean_post = _clean_pcts(r["extra_json"])
+        day = r["t"][:10]
+        ok_pre = _usable(r["rmssd_pre"], clean_pre)
+        ok_post = _usable(r["rmssd_post"], clean_post)
+        sessions.append({
+            "d": day, "t": r["t"][:16].replace("T", " "), "pattern": r["pattern"],
+            "min": r["minutes"], "breaths": r["breaths"],
+            "pre": _r(r["rmssd_pre"]), "post": _r(r["rmssd_post"]),
+            "hrPre": _r(r["hr_pre"], 0), "hrPost": _r(r["hr_post"], 0),
+            "cleanPre": clean_pre, "cleanPost": clean_post,
+            "okPre": ok_pre, "okPost": ok_post,
+        })
+        # One reading per day: the first usable one, so a second session the
+        # same evening (already relaxed) doesn't pull the day up.
+        if ok_pre and day not in daily:
+            daily[day] = (math.log(r["rmssd_pre"]), r["hr_pre"])
+
+    trend = []
+    if daily:
+        first = date.fromisoformat(min(daily))
+        last = max(today, date.fromisoformat(max(daily)))
+        d = first
+        while d <= last:
+            week = [daily[k] for k in _days_back(d, HRV_WEEK_DAYS) if k in daily]
+            base = [daily[k][0] for k in _days_back(d, HRV_BASE_DAYS) if k in daily]
+            point = {"d": d.isoformat(), "v": None, "avg7": None, "hr7": None,
+                     "n7": len(week), "lo": None, "hi": None, "base": None, "status": None}
+            if d.isoformat() in daily:
+                point["v"] = _r(math.exp(daily[d.isoformat()][0]))
+            if len(week) >= HRV_WEEK_MIN:
+                avg = sum(w[0] for w in week) / len(week)
+                point["avg7"] = _r(math.exp(avg))
+                hrs = [w[1] for w in week if w[1] is not None]
+                point["hr7"] = _r(sum(hrs) / len(hrs)) if hrs else None
+            if len(base) >= HRV_BASE_MIN:
+                mean = sum(base) / len(base)
+                sd = math.sqrt(sum((x - mean) ** 2 for x in base) / (len(base) - 1))
+                point["base"] = _r(math.exp(mean))
+                point["lo"] = _r(math.exp(mean - HRV_BAND_SD * sd))
+                point["hi"] = _r(math.exp(mean + HRV_BAND_SD * sd))
+                if point["avg7"] is not None:
+                    point["status"] = ("below" if point["avg7"] < point["lo"] else
+                                       "above" if point["avg7"] > point["hi"] else "normal")
+            trend.append(point)
+            d += timedelta(days=1)
+
+    effects = sorted(math.log(s["post"] / s["pre"]) for s in sessions
+                     if s["okPre"] and s["okPost"])
+    effect = None
+    if effects:
+        mid = len(effects) // 2
+        med = effects[mid] if len(effects) % 2 else (effects[mid - 1] + effects[mid]) / 2
+        effect = {"pct": _r((math.exp(med) - 1) * 100, 0), "n": len(effects)}
+
+    return {"sessions": sessions, "trend": trend, "effect": effect,
+            "minClean": HRV_MIN_CLEAN, "bandSd": HRV_BAND_SD,
+            "baseDays": HRV_BASE_DAYS, "baseMin": HRV_BASE_MIN}
+
+
+def _days_back(d: date, n: int):
+    return [(d - timedelta(days=i)).isoformat() for i in range(n)]
+
+
+def gather(conn: sqlite3.Connection, today: date | None = None) -> dict:
     rows = conn.execute(
         "SELECT date, exercise, COALESCE(category, 'Uncategorised') AS category, "
         "weight, weight_unit, reps, comment FROM workouts ORDER BY date, id").fetchall()
@@ -75,6 +192,7 @@ def gather(conn: sqlite3.Connection) -> dict:
         "lifts": lifts,
         "notes": notes[::-1],
         "unit": "lb",
+        "hrv": hrv_model(conn, today),
     }
 
 
@@ -91,7 +209,7 @@ def render(data: dict, today: date | None = None) -> str:
 
 def build(db_conn: sqlite3.Connection, out: str | Path, today: date | None = None) -> Path:
     out = Path(out)
-    out.write_text(render(gather(db_conn), today), encoding="utf-8")
+    out.write_text(render(gather(db_conn, today), today), encoding="utf-8")
     return out
 
 
@@ -176,6 +294,13 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tablewrap { max-height: 320px; overflow: auto; }
 .empty { color: var(--ink-2); padding: 24px 0; text-align: center; }
 .note { color: var(--ink-2); font-size: 13px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--ink-2); margin: 4px 0 6px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }
+.explain { font-size: 13px; color: var(--ink-2); margin: 8px 0 0; }
+.explain p { margin: 4px 0; }
+h2.group { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2);
+  margin: 28px 0 10px; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -187,6 +312,34 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     </div>
     <div class="range" role="group" aria-label="Time range" id="range"></div>
   </header>
+  <h2 class="group">HRV from Breathe sessions</h2>
+  <section class="tiles" id="hrvTiles" aria-label="HRV summary"></section>
+
+  <section class="card">
+    <div class="head"><h2>HRV trend</h2>
+      <p class="sub">RMSSD from the 60 s "sit still" window before each session, one reading per day.
+        The 7-day average is what to watch; single days bounce around.</p></div>
+    <div class="legend">
+      <span><i style="background:var(--ink-2);opacity:.5;width:8px;height:8px;border-radius:50%"></i>daily reading</span>
+      <span><i style="background:var(--s1);height:3px"></i>7-day average</span>
+      <span><i style="background:var(--s1-wash);border:1px solid var(--ring)"></i>your normal range</span>
+    </div>
+    <div class="chart" id="hrvTrend"></div>
+    <div class="explain" id="hrvExplain"></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>Before and after each session</h2>
+      <p class="sub">RMSSD in the minute before breathing and the minute after. The "after" reading shows
+        what the session did; it is not a resting value, so it stays out of the trend.</p></div>
+    <div class="legend">
+      <span><i style="background:var(--ink-2);opacity:.6;width:8px;height:8px;border-radius:50%"></i>before</span>
+      <span><i style="background:var(--s1);width:8px;height:8px;border-radius:50%"></i>after</span>
+    </div>
+    <div class="chart" id="hrvSessions"></div>
+  </section>
+
+  <h2 class="group">Training</h2>
   <section class="tiles" id="tiles" aria-label="Summary"></section>
 
   <section class="card">
@@ -219,7 +372,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     <div id="notes"></div>
   </section>
 
-  <p class="note">Sleep, heart rate, HRV and runs appear once the Garmin export is imported.</p>
+  <p class="note">Sleep, daily heart rate and runs appear once the Garmin export is imported.</p>
 </main>
 <script id="data" type="application/json">/*__DATA__*/null</script>
 <script>
@@ -409,6 +562,79 @@ function columnChart(container, cols, opts) {
   container.appendChild(svg);
 }
 
+// ---- axis that need not start at zero
+function rangeTicks(lo, hi, count) {
+  if (!(hi > lo)) { lo = lo - 1; hi = hi + 1; }
+  const raw = (hi - lo) / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  const ticks = []; for (let v = Math.floor(lo / step) * step; v <= hi + step * 0.999; v += step) ticks.push(+v.toFixed(6));
+  return ticks;
+}
+
+// ---- HRV chart: days = [{t, v, avg7, lo, hi, tip}], pairs = [{t, a, b, tip}] (before/after)
+function hrvChart(container, opts) {
+  container.replaceChildren();
+  const days = opts.days || [], pairs = opts.pairs || [];
+  const vals = [];
+  for (const d of days) for (const k of ["v", "avg7", "lo", "hi"]) if (d[k] != null) vals.push(d[k]);
+  for (const p of pairs) for (const k of ["a", "b"]) if (p[k] != null) vals.push(p[k]);
+  if (!vals.length) { container.appendChild(h("div", opts.empty || "No data in this period", "empty")); return; }
+  const W = container.clientWidth || 600, H = opts.height || 240;
+  const m = { l: 44, r: 16, t: 24, b: 26 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const pts = days.length ? days : pairs;
+  const t0 = opts.t0 ?? pts[0].t, t1 = opts.t1 ?? pts[pts.length - 1].t;
+  const lo = Math.min(...vals), hi = Math.max(...vals), pad = (hi - lo) * 0.08 || 2;
+  const yt = rangeTicks(Math.max(0, lo - pad), hi + pad, 4), y0 = yt[0], y1 = yt[yt.length - 1];
+  const X = t => m.l + (t1 === t0 ? pw / 2 : (t - t0) / (t1 - t0) * pw);
+  const Y = v => m.t + ph - (v - y0) / (y1 - y0) * ph;
+  const svg = el("svg", { width: W, height: H, role: "img", "aria-label": opts.label });
+  for (const v of yt) {
+    el("line", { x1: m.l, x2: W - m.r, y1: Y(v), y2: Y(v), stroke: "var(--grid)", "stroke-width": 1 }, svg);
+    el("text", { x: m.l - 6, y: Y(v) + 4, "text-anchor": "end" }, svg).textContent = compact(v);
+  }
+  el("text", { x: m.l - 6, y: 10, "text-anchor": "end" }, svg).textContent = "ms";
+  const tt = timeTicks(t0, t1, pw);
+  for (const t of tt.ticks) el("text", { x: X(t), y: H - 6, "text-anchor": "middle" }, svg).textContent = tt.fmt(t);
+  // runs of consecutive non-null values, so gaps stay gaps
+  const runs = key => { const out = []; let cur = []; for (const d of days) { if (d[key] == null) { if (cur.length) out.push(cur); cur = []; } else cur.push(d); } if (cur.length) out.push(cur); return out; };
+  for (const run of runs("lo")) {
+    const top = run.map((d, i) => (i ? "L" : "M") + X(d.t).toFixed(1) + " " + Y(d.hi).toFixed(1)).join(" ");
+    const bot = run.slice().reverse().map(d => "L" + X(d.t).toFixed(1) + " " + Y(d.lo).toFixed(1)).join(" ");
+    el("path", { d: top + " " + bot + " Z", fill: "var(--s1-wash)" }, svg);
+  }
+  for (const d of days) if (d.v != null) el("circle", { cx: X(d.t), cy: Y(d.v), r: 2.5, fill: "var(--ink-2)", "fill-opacity": 0.5 }, svg);
+  for (const run of runs("avg7")) {
+    const d = run.map((p, i) => (i ? "L" : "M") + X(p.t).toFixed(1) + " " + Y(p.avg7).toFixed(1)).join(" ");
+    el("path", { d, fill: "none", stroke: "var(--s1)", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+  }
+  for (const p of pairs) {
+    if (p.a != null && p.b != null) el("line", { x1: X(p.t), x2: X(p.t), y1: Y(p.a), y2: Y(p.b), stroke: "var(--axis)", "stroke-width": 1.5 }, svg);
+    if (p.a != null) el("circle", { cx: X(p.t), cy: Y(p.a), r: 3, fill: "var(--ink-2)", "fill-opacity": p.okA ? 0.6 : 0.2 }, svg);
+    if (p.b != null) el("circle", { cx: X(p.t), cy: Y(p.b), r: 3, fill: "var(--s1)", "fill-opacity": p.okB ? 1 : 0.3 }, svg);
+  }
+  const cross = el("line", { y1: m.t, y2: m.t + ph, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden" }, svg);
+  const hit = el("rect", { x: m.l, y: 0, width: pw, height: H, fill: "transparent", tabindex: 0 }, svg);
+  container.appendChild(svg);
+  const tip = tooltip(container);
+  let idx = pts.length - 1;
+  const yOf = p => p.avg7 ?? p.v ?? p.b ?? p.a ?? y1;
+  const showAt = i => { idx = i; const p = pts[i]; cross.setAttribute("x1", X(p.t)); cross.setAttribute("x2", X(p.t)); cross.setAttribute("visibility", "visible"); tip.show(p.tip, X(p.t), Y(yOf(p))); };
+  const hide = () => { cross.setAttribute("visibility", "hidden"); tip.hide(); };
+  hit.addEventListener("pointermove", e => {
+    const r = svg.getBoundingClientRect(), t = t0 + (e.clientX - r.left - m.l) / pw * (t1 - t0);
+    let best = 0; for (let i = 1; i < pts.length; i++) if (Math.abs(pts[i].t - t) < Math.abs(pts[best].t - t)) best = i;
+    showAt(best);
+  });
+  hit.addEventListener("pointerleave", hide);
+  hit.addEventListener("focus", () => showAt(idx));
+  hit.addEventListener("blur", hide);
+  hit.addEventListener("keydown", e => {
+    if (e.key === "ArrowLeft") { showAt(Math.max(0, idx - 1)); e.preventDefault(); }
+    if (e.key === "ArrowRight") { showAt(Math.min(pts.length - 1, idx + 1)); e.preventDefault(); }
+  });
+}
+
 function dataTable(parent, head, rows, numeric) {
   const det = h("details"); det.appendChild(h("summary", "Show data table"));
   const wrap = h("div", null, "tablewrap"), tbl = h("table"), thead = h("thead"), tr = h("tr");
@@ -512,13 +738,82 @@ function renderNotes(start) {
   tbl.appendChild(tb); wrap.appendChild(tbl); box.appendChild(wrap);
 }
 
+const HRV = DATA.hrv || { sessions: [], trend: [], effect: null, minClean: 80 };
+const STATUS = { normal: "within your normal range", below: "below your normal range", above: "above your normal range" };
+
+function hrvStart() {
+  if (range === "all") return HRV.trend.length ? ms(HRV.trend[0].d) : TODAY;
+  const d = new Date(TODAY); d.setUTCMonth(d.getUTCMonth() - Number(range));
+  return d.getTime();
+}
+
+function renderHrv() {
+  const start = hrvStart();
+  const tiles = document.getElementById("hrvTiles"); tiles.replaceChildren();
+  const tile = (label, value, delta, cls) => {
+    const t = h("div", null, "tile"); t.appendChild(h("div", label, "label")); t.appendChild(h("div", value, "value"));
+    if (delta) t.appendChild(h("div", delta, "delta" + (cls ? " " + cls : ""))); tiles.appendChild(t);
+  };
+  const latest = HRV.trend.length ? HRV.trend[HRV.trend.length - 1] : null;
+  const lastWithAvg = HRV.trend.slice().reverse().find(p => p.avg7 != null);
+  const lastReading = HRV.trend.slice().reverse().find(p => p.v != null);
+  if (!HRV.sessions.length) {
+    tile("HRV", "–", "no Breathe sessions imported yet");
+  } else {
+    const cur = latest && latest.avg7 != null ? latest : null;
+    tile("HRV, 7-day average", cur ? fmtNum(cur.avg7) + " ms" : "–",
+         cur ? (cur.base != null ? `baseline ${fmtNum(cur.base)} ms` : `baseline after ${HRV.baseMin} readings`)
+             : (lastWithAvg ? `last ${fmtNum(lastWithAvg.avg7)} ms on ${fmtDate(ms(lastWithAvg.d))}` : "needs 3 readings in a week"));
+    tile("Status", cur && cur.status ? cur.status[0].toUpperCase() + cur.status.slice(1) : "–",
+         cur && cur.lo != null ? `normal ${fmtNum(cur.lo)}–${fmtNum(cur.hi)} ms` : "building baseline",
+         cur && cur.status === "below" ? "down" : "");
+    tile("Heart rate before, 7-day", cur && cur.hr7 != null ? fmtNum(cur.hr7) + " bpm" : "–", "same readings as HRV");
+    const ef = HRV.effect;
+    tile("Typical session effect", ef ? (ef.pct > 0 ? "+" : ef.pct < 0 ? "−" : "±") + Math.abs(ef.pct) + "%" : "–",
+         ef ? `median after vs before, ${ef.n} sessions` : "");
+    tile("Last reading", lastReading ? fmtDate(ms(lastReading.d)) : "–",
+         lastReading ? fmtNum(lastReading.v) + " ms · " + Math.round((TODAY - ms(lastReading.d)) / DAY) + " days ago" : "");
+  }
+
+  const days = HRV.trend.filter(p => ms(p.d) >= start).map(p => ({
+    t: ms(p.d), v: p.v, avg7: p.avg7, lo: p.lo, hi: p.hi,
+    tip: [[fmtDate(ms(p.d))],
+          ["ms reading", p.v != null ? fmtNum(p.v) : "none"],
+          ["ms 7-day avg", p.avg7 != null ? fmtNum(p.avg7) : `– (${p.n7} of 3 readings)`],
+          ...(p.lo != null ? [["ms normal range", `${fmtNum(p.lo)}–${fmtNum(p.hi)}`]] : []),
+          ...(p.status ? [["", STATUS[p.status]]] : [])]
+  }));
+  const trendBox = document.getElementById("hrvTrend");
+  hrvChart(trendBox, { days, label: "HRV, daily readings, 7-day average and normal range",
+                       empty: HRV.sessions.length ? "No usable readings in this period" : "No Breathe sessions imported yet. Run import-fit on the watch's Activity folder, then rebuild this page." });
+  const shown = HRV.sessions.filter(x => ms(x.d) >= start);
+  if (shown.length) dataTable(trendBox, ["When", "Pattern", "Min", "HR before", "HRV before", "Clean", "HR after", "HRV after", "Clean"],
+    shown.slice().reverse().map(x => [x.t, x.pattern || "–", fmtNum(x.min), fmtNum(x.hrPre), (x.okPre ? "" : "✕ ") + fmtNum(x.pre),
+                                      x.cleanPre != null ? x.cleanPre + "%" : "–", fmtNum(x.hrPost), (x.okPost ? "" : "✕ ") + fmtNum(x.post),
+                                      x.cleanPost != null ? x.cleanPost + "%" : "–"]),
+    [0, 0, 1, 1, 1, 1, 1, 1, 1]);
+
+  const ex = document.getElementById("hrvExplain"); ex.replaceChildren();
+  ex.appendChild(h("p", `Normal range: your average over the last ${HRV.baseDays} days ± ${HRV.bandSd} standard deviations, once there are ${HRV.baseMin} readings. ` +
+    `Readings under ${HRV.minClean}% clean beats are left out (✕ in the table).`));
+  ex.appendChild(h("p", "A few days below the range after hard training, poor sleep, alcohol or illness is the expected response. " +
+    "Several days below it with heart rate also up is the signal to ease off. Compare against your own range, not other people's numbers."));
+
+  const pairs = shown.map(x => ({ t: Date.parse(x.t.replace(" ", "T") + ":00Z"), a: x.pre, b: x.post, okA: x.okPre, okB: x.okPost,
+    tip: [[x.t + (x.pattern ? " · " + x.pattern : "")], ["ms before", fmtNum(x.pre)], ["ms after", fmtNum(x.post)],
+          ["bpm before → after", `${fmtNum(x.hrPre)} → ${fmtNum(x.hrPost)}`]] }));
+  hrvChart(document.getElementById("hrvSessions"), { pairs, label: "HRV before and after each Breathe session",
+    t0: pairs.length ? Math.min(start, pairs[0].t) : start, t1: pairs.length ? Math.max(TODAY, pairs[pairs.length - 1].t) : TODAY,
+    empty: "No Breathe sessions in this period" });
+}
+
 function renderAll() {
   const start = rangeStart();
   const s = DATA.sessions;
   document.getElementById("span").textContent = s.length
     ? `FitNotes, ${fmtDate(ms(s[0].d))} to ${fmtDate(ms(s[s.length - 1].d))}`
     : "No workouts imported yet. Run import-fitnotes, then rebuild this page.";
-  renderTiles(start); renderWeekly(start); renderLifts(start); renderMix(start); renderNotes(start);
+  renderHrv(); renderTiles(start); renderWeekly(start); renderLifts(start); renderMix(start); renderNotes(start);
 }
 
 const rangeBox = document.getElementById("range");
