@@ -175,3 +175,18 @@ def test_report_embeds_hrv(conn):
     data = embedded(report.render(report.gather(conn, date(2026, 3, 1)), today=date(2026, 3, 1)))
     assert data["hrv"]["sessions"][0]["pre"] == 48.0
     assert data["hrv"]["trend"][-1]["d"] == "2026-03-01"
+
+
+def test_polar_sessions_in_report(conn, tmp_path):
+    from test_polar import ONE_ZONE
+    from xlsxfixture import write_xlsx
+    from garmindash import polar
+    book = write_xlsx(tmp_path / "workouts 2006.xlsx", {"Jan": [
+        ONE_ZONE, ["Mon Jan-2", 38, 118, 143, 36, 0.95, 524, 4.0, "R, lunges", "</script>"],
+        ["Wed Feb-1"]]})
+    polar.import_polar(conn, book)
+    data = embedded(report.render(report.gather(conn), today=date(2026, 3, 1)))
+    assert data["polar"] == [{"d": "2006-01-02", "min": 38, "avg": 118, "max": 143, "kcal": 524,
+                              "int": 4.0, "act": "R, lunges", "tags": "run,weights",
+                              "c": "</script>"}]
+    assert len(data["sessions"]) == 3   # FitNotes sessions untouched

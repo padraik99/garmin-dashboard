@@ -8,6 +8,7 @@ dashboard*.html
 *.fit
 *.FIT
 *.csv
+*.xlsx
 # ...except synthetic fixtures inside tests/
 !tests/**/*.zip
 !tests/**/*.fit
