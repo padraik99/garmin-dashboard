@@ -123,8 +123,23 @@ names because Garmin's JSON has changed over the years.
 ### `import-fit <folder>`
 
 ```bash
-python -m garmindash import-fit E:\GARMIN\Activity
+python -m garmindash import-fit data\watch
 ```
+
+**Getting the files off a Venu 2.** The Venu 2 connects over USB as a media
+device (MTP), not a drive, so it has no `E:\` letter and Python can't read it
+in place. Copy the files first:
+
+1. Plug the watch into the PC. It shows under **This PC** as **Venu 2**.
+2. Open **Venu 2 → Internal Storage → GARMIN → Activity**.
+3. Select all the `.fit` files and copy them into `data\watch\` in this
+   project folder (create it the first time). Re-copying everything each
+   time is fine: duplicates are skipped on import.
+4. Run the command above, then `python -m garmindash report`.
+
+A single activity can also come from Garmin Connect on the web: open the
+activity, then the gear menu, **Export Original**. That downloads a zip with
+the original FIT file; unzip it into `data\watch\`.
 
 Imports every `*.fit` under the folder, recursively. Pointing it at the whole
 `GARMIN` folder is fine: non-activity FIT files (monitoring, settings, sleep)
@@ -272,6 +287,11 @@ the charts are drawn by code inside it, nothing loads from the internet, and
 What it shows, with a time-range switch (all time, 2 years, 1 year,
 6 months) that applies to everything:
 
+- **HRV from Breathe sessions:** tiles for the 7-day HRV average, whether it
+  is inside your normal range, heart rate before sessions (7-day), the typical
+  change from before to after a session, and the last reading. Then the HRV
+  trend chart and a before/after chart per session. See
+  [Reading your HRV](#reading-your-hrv).
 - **Summary tiles:** workouts and sets in the range, workouts in the last 12
   weeks against the 12 weeks before, and the date of the last workout.
 - **Workouts per week:** days trained per week, averaged over 4 weeks.
@@ -292,6 +312,53 @@ What it shows, with a time-range switch (all time, 2 years, 1 year,
 Every chart has a "Show data table" link with the numbers behind it, and
 hovering a chart shows the values at that point. Light and dark mode follow
 your system setting.
+
+## Reading your HRV
+
+**What the number is.** RMSSD is the typical change, in milliseconds, from one
+heartbeat's gap to the next. Your vagus nerve (the "rest and digest" brake)
+makes those small beat-to-beat adjustments, so more variation means more brake
+on and a more recovered system. Higher is better *for you*; between people it
+means little. Age, genes and fitness spread healthy adults from about 20 ms
+to over 100 ms, so there is no good score to aim for.
+
+**What feeds the trend.** Only the 60 s "sit still" window before each
+session, one reading per day (the first usable one). The "after" window
+follows paced slow breathing, which raises RMSSD for a while, so it shows what
+the session did and is charted separately. Readings with under 80% clean beats
+are left out; readings with no clean % (older app versions) are kept.
+
+**The model.**
+
+- Averages are taken on ln(RMSSD) and turned back into ms for display. RMSSD
+  is skewed (a good day jumps further up than a bad day drops), and the log
+  evens that out. This is the convention in the research below.
+- **7-day average:** needs at least 3 readings in the last 7 days.
+- **Normal range:** your average over the last 60 days ± 0.5 standard
+  deviations of the daily readings, once there are 14 of them. Half an SD is a
+  common "smallest worthwhile change" in HRV monitoring (Plews, Buchheit):
+  movement inside it is treated as noise.
+- **Status:** where the 7-day average sits against that range.
+
+**How to use it.** Think of it as a fuel gauge, not a speedometer: look at
+where the 7-day line sits against your band, not at any single dot. A dip
+below the band for a few days after hard training, a bad night, alcohol or
+illness is the system doing its job. Several days below it, especially with
+heart rate before sessions also up, is the classic signal to ease off. A
+7-day average that climbs over weeks of steady training usually means you are
+adapting well.
+
+**Your setup.** A chest strap gives clean beat-to-beat timing, so the 80%
+filter will rarely bite. Evening readings carry the whole day (food, caffeine,
+training, stress) and swing more than morning ones. Keep the timing and
+posture the same each night and the trend stays fair.
+
+**Sources.** Plews et al. 2012, *Eur J Appl Physiol* 112:3729 and 2013,
+*Sports Med* 43:773 (ln RMSSD, rolling averages, individual bands);
+Buchheit 2014, *Front Physiol* 5:73 (monitoring with HRV); Esco & Flatt 2014,
+*J Sports Sci Med* 13:535 (ultra-short RMSSD windows); Shaffer & Ginsberg
+2017, *Front Public Health* 5:258 (HRV metrics and norms); Laborde et al.
+2017, *Front Psychol* 8:213 (breathing and vagal tone).
 
 ## Tables
 
@@ -350,7 +417,7 @@ ignoring case and separators, so `HR Pre` also maps to `hr_pre`.
 | `breaths` | int | |
 | `hr_pre`, `hr_post` | real | heart rate before / after |
 | `rmssd_pre`, `rmssd_post` | real | HRV (RMSSD, ms) before / after |
-| `extra_json` | text | any other developer fields, verbatim |
+| `extra_json` | text | any other developer fields, verbatim (the watch app's `clean_pct_pre` / `clean_pct_post` land here and are read by `report`) |
 
 The Venu 2 has no overnight HRV Status, so these RMSSD readings are the HRV
 series for the dashboard.
